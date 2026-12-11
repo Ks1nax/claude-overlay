@@ -14,6 +14,81 @@ const STEP_COLOR = { hear: "var(--teal)", stt: "var(--warn)", think: "var(--info
 const STATE_COLOR = { idle: "var(--muted)", loading: "var(--faint)", await: "var(--purple)", followup: "var(--purple)",
                       download: "var(--warn)", error: "var(--err)", think: "var(--info)", answer: "var(--info)", stt: "var(--warn)" };
 
+// ======================================================================= язык программы
+// Тексты в коде — русские; словарь {русский: перевод} приходит из программы (init.i18n). Переводится всё, что
+// видно в окне, кроме вопросов, ответов, кода и полей ввода. «{}» в словаре — подставляемое значение.
+const I18N = { on: false, exact: new Map(), tpl: [], cache: new Map() };
+const I18N_SKIP = ".a, .qtext, .qbox, .hdetail, code, pre, .katex, #inp, .search, .qq, #heardUser";
+const CYR = /[А-Яа-яЁёІіЇїЄєҐґ]/;
+const reEsc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function setI18n(p) {
+  I18N.exact.clear(); I18N.tpl = []; I18N.cache.clear();
+  I18N.on = !!(p && p.lang && p.lang !== "ru" && p.dict);
+  document.documentElement.lang = (p && p.lang) || "ru";
+  if (!I18N.on) return;
+  for (const [src, dst] of Object.entries(p.dict)) {
+    if (!dst) continue;
+    if (src.includes("{}")) I18N.tpl.push([new RegExp("^" + src.split("{}").map(reEsc).join("(.+?)") + "$", "s"), dst]);
+    else I18N.exact.set(src, dst);
+  }
+  I18N.tpl.sort((a, b) => b[0].source.length - a[0].source.length);
+}
+function trOne(t) {
+  if (I18N.exact.has(t)) return I18N.exact.get(t);
+  for (const [rx, dst] of I18N.tpl) {
+    const m = t.match(rx);
+    if (m) { let out = dst; for (const g of m.slice(1)) out = out.replace("{}", I18N.exact.get(g) ?? g); return out; }
+  }
+  return null;
+}
+function tr(t) {
+  if (!I18N.on || !t || !CYR.test(t)) return t;
+  if (I18N.cache.has(t)) return I18N.cache.get(t);
+  let out = trOne(t);
+  if (out == null) {
+    const m = t.match(/^([^\p{L}«("']*)([\s\S]*?)([\s.:!?…,;]*)$/u);
+    if (m && m[2] && (m[1] || m[3])) { const c = trOne(m[2]); if (c != null) out = m[1] + c + m[3]; }
+  }
+  if (out == null && t.includes("\n")) out = t.split("\n").map(tr).join("\n");
+  if (out == null && t.includes(" · ")) out = t.split(" · ").map(tr).join(" · ");
+  if (out == null) out = t;
+  I18N.cache.set(t, out);
+  return out;
+}
+function trTextNode(n) {
+  const v = n.nodeValue;
+  if (!v || !CYR.test(v)) return;
+  const p = n.parentElement;
+  if (!p || p.closest(I18N_SKIP)) return;
+  const m = v.match(/^(\s*)([\s\S]*?)(\s*)$/);
+  const out = tr(m[2]);
+  if (out !== m[2]) n.nodeValue = m[1] + out + m[3];
+}
+function trAttrs(el) {
+  for (const a of ["data-tip", "placeholder", "title"]) {
+    const v = el.getAttribute && el.getAttribute(a);
+    if (v && CYR.test(v)) { const out = tr(v); if (out !== v) el.setAttribute(a, out); }
+  }
+}
+function trTree(root) {
+  if (!I18N.on || !root) return;
+  if (root.nodeType === 3) return trTextNode(root);
+  if (root.nodeType !== 1 || root.closest(I18N_SKIP)) return;
+  trAttrs(root);
+  const w = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode: x => (x.nodeType === 1 && x.matches(I18N_SKIP)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });
+  for (let x = w.nextNode(); x; x = w.nextNode()) x.nodeType === 3 ? trTextNode(x) : trAttrs(x);
+}
+new MutationObserver(muts => {
+  if (!I18N.on) return;
+  for (const m of muts) {
+    if (m.type === "childList") m.addedNodes.forEach(trTree);
+    else if (m.type === "characterData") trTextNode(m.target);
+    else if (m.type === "attributes") trAttrs(m.target);
+  }
+}).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
+                                       attributeFilter: ["data-tip", "placeholder", "title"] });
+
 const st = {
   follow: true, cards: new Map(), lastId: null, hotkeys: {}, mathRender: true, mats: [], busy: false,
   protect: true, panel: null, level: 0, levelTarget: 0, recLevels: [], themes: {}, theme: "", ghost: false,
@@ -73,12 +148,12 @@ function renderMd(md) {
 function decorate(el) {
   for (const p of el.querySelectorAll(":scope > p")) {
     const f = p.firstElementChild, txt = p.textContent.trim();
-    if (f && f.tagName === "STRONG" && /^скажи:?$/i.test(f.textContent.trim()) && p.firstChild === f) {
+    if (f && f.tagName === "STRONG" && /^(скажи|say):?$/i.test(f.textContent.trim()) && p.firstChild === f) {
       f.remove();
       const d = document.createElement("div"); d.className = "say";
-      d.innerHTML = "<small>Скажи</small>" + p.innerHTML.replace(/^\s*:?\s*/, "");
+      d.innerHTML = "<small>" + esc(tr("Скажи")) + "</small>" + p.innerHTML.replace(/^\s*:?\s*/, "");
       p.replaceWith(d);
-    } else if (/^(\*\*)?если спросят/i.test(txt)) p.classList.add("more");
+    } else if (/^(\*\*)?(если спросят|якщо запитають|if (they|asked))/i.test(txt)) p.classList.add("more");
   }
 }
 
@@ -104,9 +179,11 @@ function begin(p) {
   c.className = "card";
   const src = p.src || "voice";
   c.innerHTML = `<div class="q"><span class="src ${src}"><span class="ic">${ICON[src] || "chat"}</span></span>` +
-    `<div class="qt">${esc(p.question)}<div class="meta">${esc(SRC_NAME[src] || "")} · ${nowHM()}${p.meta ? " · " + esc(p.meta) : ""}</div></div>` +
+    `<div class="qt"><span class="qtext">${esc(p.question)}</span><div class="meta">${esc(SRC_NAME[src] || "")} · ${nowHM()}${p.meta ? " · " + esc(p.meta) : ""}</div></div>` +
     (p.thumb ? `<img class="thumb" src="${p.thumb}" alt="" data-shot="${p.id}">` : "") + `</div>` +
     `<div class="a"><div class="skel" style="width:85%"></div><div class="skel" style="width:62%"></div><div class="skel" style="width:74%"></div></div>`;
+  feed.querySelectorAll(".card.cur").forEach(x => x.classList.remove("cur"));
+  c.classList.add("cur");
   feed.insertBefore(c, spacer);
   st.cards.set(p.id, { el: c, md: "", codes: [] });
   st.lastId = p.id;
@@ -154,6 +231,7 @@ function finish(p) {
     acts.innerHTML = `<button class="chip" data-act="copy"><span class="ic">content_copy</span>Копировать</button>` +
       (p.quick ? ["Короче", "Подробнее", "Объясни проще", "Пример"].map(x => `<button class="chip pri" data-quick="${x}">${x}</button>`).join("") : "");
   }
+  if (p.error && p.login) acts.innerHTML += `<button class="chip pri" data-act="login"><span class="ic">login</span>Войти в Claude</button>`;
   if (p.error && p.fix) acts.innerHTML += `<button class="chip pri" data-act="settings"><span class="ic">tune</span>Открыть настройки</button>`;
   if (acts.innerHTML) card.el.appendChild(acts);
   fit();
@@ -172,6 +250,7 @@ feed.addEventListener("click", e => {
     const card = [...st.cards.values()].find(c => c.el.contains(ch));
     if (ch.dataset.act === "copy" && card) api("copy", card.md, "ответ");
     else if (ch.dataset.act === "settings") api("open_settings", "claude");
+    else if (ch.dataset.act === "login") api("login");
     else if (ch.dataset.quick) api("quick", ch.dataset.quick);
     return;
   }
@@ -309,10 +388,12 @@ document.addEventListener("pointerdown", () => { clearTimeout(tipT); $("tip").cl
 const inp = $("inp");
 inp.addEventListener("keydown", e => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(); }
-  else if (e.key === "Escape") { inp.value = ""; inp.blur(); }
+  else if (e.key === "Escape") { inp.value = ""; updSend(); inp.blur(); }
 });
 $("send").onclick = submit;
-function submit() { const v = inp.value.trim(); if (!v) return; inp.value = ""; api("submit", v); }
+function submit() { const v = inp.value.trim(); if (!v) return; inp.value = ""; updSend(); api("submit", v); }
+function updSend() { $("ask").classList.toggle("has", !!inp.value.trim()); }
+inp.addEventListener("input", updSend);
 document.addEventListener("keydown", e => {
   const inField = e.target === inp || e.target.classList.contains("search");
   if (e.key === "Escape") {
@@ -335,8 +416,6 @@ document.addEventListener("drop", e => {
   const t = e.dataTransfer && e.dataTransfer.getData("text");
   if (t && t.trim()) api("drop_text", t);
 });
-document.addEventListener("mouseenter", () => document.documentElement.classList.add("hover"));
-document.addEventListener("mouseleave", () => document.documentElement.classList.remove("hover"));
 
 // ======================================================================= панели
 function openPanel(name, html, full) {
@@ -469,13 +548,16 @@ function setStatus(p) {
   island.textContent = p.text || "";
   island.style.color = p.step ? STEP_COLOR[p.step] : (STATE_COLOR[p.state] || "var(--muted)");
   st.busy = !!p.step;
-  document.documentElement.classList.toggle("busy", st.busy);
+  // призрачный режим не бледнеет, пока Claude думает или отвечает (а не от каждого шороха в микрофоне)
+  document.documentElement.classList.toggle("busy", p.step === "think" || p.step === "answer");
   st.levelTarget = p.step === "hear" ? 1 : p.step ? .35 : 0;
 }
 
 let heardT;
 const H = {
   init(p) {
+    setI18n(p.i18n);
+    trTree(document.body);
     st.themes = p.themes || {};
     H.theme(p.theme); H.font(p); H.hotkeys(p.hotkeys); H.mode(p.mode);
     H.prefs(p);
@@ -531,7 +613,9 @@ const H = {
     feed.querySelectorAll(".card, .sys").forEach(x => x.remove());
     fit();
   },
+  hover(p) { document.documentElement.classList.toggle("hover", !!p.on); },
   rec(p) {
+    document.documentElement.classList.toggle("recording", !!p.on);
     const r = $("rec");
     r.classList.toggle("on", !!p.on);
     r.classList.toggle("tail", !!p.tail);

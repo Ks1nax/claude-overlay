@@ -25,6 +25,7 @@ TABS = [
     ("stt", "Распознавание речи", "mic"),
     ("sound", "Звук", "volume"),
     ("claude", "Подключение к ИИ", "chat"),
+    ("premium", "Премиум", "star"),
     ("keys", "Клавиши", "keyboard"),
     ("look", "Внешний вид", "palette"),
     ("materials", "Материалы", "attach"),
@@ -838,9 +839,83 @@ class SettingsWindow:
         self.key_warn.config(text="\n".join("⚠ " + w for w in warn) if warn else "✓ Конфликтов нет.",
                              fg=T["WARN"] if warn else T["OK"])
 
+    # ------------------------------------------------------------ премиум
+    def _page_premium(self, p):
+        from . import license as lic
+        if not lic.available():          # бота ещё нет — просто «Скоро», без поля для ключа
+            self._title(p, "Премиум", "Премиум появится в одном из следующих обновлений.")
+            c = card(p, "Скоро")
+            for line in ("Премиум — это ответы сразу после установки: без своей подписки Claude и без ключей от ИИ.",
+                         "Сейчас программа полностью бесплатная, все функции открыты."):
+                label(c, line, wrap=640).pack(anchor="w", pady=2)
+            return
+        self._title(p, "Премиум", "Премиум работает сразу — без своей подписки Claude и без ключей от ИИ. "
+                                  "Ключ покупается в нашем Телеграм-боте.")
+        c = card(p, "Ключ")
+        r = row(c, "Ключ из бота", "Вида CO-XXXXX-XXXXX-XXXXX-XXXXX. Работает на двух компьютерах")
+        ent = entry(r, "", width=26)
+        ent.pack(side="left")
+        status = label(c, lic.describe(), color=T["OK"] if lic.is_premium() else T["MUTED"], size=-1, wrap=640)
+        busy = {"on": False}
+
+        def run(fn, *args):
+            if busy["on"]:
+                return
+            busy["on"] = True
+            status.config(text="Проверяю ключ на сервере…", fg=T["MUTED"])
+
+            def work():
+                ok, msg = fn(*args)
+
+                def show():
+                    busy["on"] = False
+                    status.config(text=msg, fg=T["OK"] if ok else T["ERR"])
+                    if ok:
+                        ent.delete(0, "end")
+                        self.app.ui_q.put(("call", self.app.on_license))
+                self.later(show)
+            threading.Thread(target=work, daemon=True).start()
+
+        Button(r, "Активировать", lambda: run(lic.activate, ent.get()), small=True, kind="primary").pack(
+            side="left", padx=(6, 0))
+        ent.bind("<Return>", lambda e: run(lic.activate, ent.get()))
+        status.pack(anchor="w", pady=(8, 4))
+        bar = tk.Frame(c, bg=T["BG2"])
+        bar.pack(anchor="w", pady=(4, 0))
+        Button(bar, "Проверить ещё раз", lambda: run(lic.check), small=True).pack(side="left")
+
+        def forget():
+            if messagebox.askyesno("Премиум", "Убрать ключ с этого компьютера? Его можно будет ввести снова.",
+                                   parent=self.top):
+                lic.forget()
+                status.config(text=lic.describe(), fg=T["MUTED"])
+                self.app.ui_q.put(("call", self.app.on_license))
+        Button(bar, "Убрать ключ", forget, small=True, kind="ghost").pack(side="left", padx=6)
+
+        c = card(p, "Как получить ключ")
+        for line in ("1. Открой нашего бота в Телеграме.", "2. Выбери тариф и нажми «Оплатить».",
+                     "3. Бот пришлёт ключ — скопируй его и вставь сюда, нажми «Активировать»."):
+            label(c, line).pack(anchor="w", pady=1)
+        if S.license_bot:
+            Button(c, "Открыть бота", lambda: __import__("webbrowser").open(S.license_bot), small=True,
+                   kind="primary").pack(anchor="w", pady=(8, 0))
+        if not lic.dev_mode():
+            return
+        c = card(p, "Для разработчика")
+        self._text_setting(row(c, "Сервер ключей", "Адрес, где работает server/license_server.py"),
+                           "license_server", width=36)
+        self._text_setting(row(c, "Ссылка на бота", "https://t.me/имя_бота — для кнопки «Открыть бота»"),
+                           "license_bot", width=36)
+
     # ------------------------------------------------------------ 5. внешний вид
     def _page_look(self, p):
+        from .i18n import LANGS
         self._title(p, "Внешний вид")
+        c = card(p, "Язык")
+        r = row(c, "Язык программы", "Окна, подсказки и ответы Claude. Меняется после перезапуска оверлея")
+        Choice(r, [("auto", "Как в Windows")] + list(LANGS.items()), S.ui_language,
+               lambda v: S.update(ui_language=v), width=18).pack(side="left")
+        Button(r, "Перезапустить", lambda: self.app.restart(["--settings"]), small=True).pack(side="left", padx=6)
         c = card(p, "Окно")
         self._slider(c, "Размер шрифта", "font_size", 9, 18, 1, "{:.0f}", as_int=True)
         self._slider(c, "Прозрачность", "alpha", 0.5, 1.0, 0.05, "{:.0%}", "100% — непрозрачное")

@@ -103,9 +103,11 @@ FILE_IMAGE_RULE = ("\n- Скриншот передаётся как путь к
 
 
 def default_system_prompt():
+    from .i18n import answer_language_rule   # язык ответов — как язык программы
     return SYSTEM_PROMPT.replace(
         "{FORMULA_RULES}", FORMULA_RULES_LATEX if S.math_render else FORMULA_RULES_PLAIN
-    ).replace("{STYLE_RULES}", STYLE_RULES_STUDENT if S.student_style else "")
+    ).replace("{STYLE_RULES}", STYLE_RULES_STUDENT if S.student_style else "").replace(
+        "- Отвечай по-русски, если не попросили иначе.", answer_language_rule())
 
 
 def default_listen_prompt():

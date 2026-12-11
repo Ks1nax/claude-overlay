@@ -61,6 +61,7 @@ GLYPHS = {
     "delete": ("", "🗑"), "download": ("", "⬇"), "folder": ("", "📁"), "history": ("", "🕘"), "crop": ("", "✂"), "send": ("", "➤"), "eye": ("", "👁"),
 }
 
+GLYPHS["star"] = (chr(0xE734), "★")
 GLYPHS["chev"] = ("\ue70d", "▾")
 GLYPHS.update(volume=("\ue767", "V"), chat=("\ue8f2", "C"), keyboard=("\ue765", "K"), palette=("\ue790", "P"))
 
@@ -311,8 +312,9 @@ class Button(tk.Canvas):
 
     def _draw(self):
         self.delete("all")
+        from .i18n import tr
         f = tkfont.Font(font=self.font)
-        label = self._text
+        label = tr(self._text)
         tw = f.measure(label)
         icon_w = 0
         if self.icon:
@@ -565,8 +567,9 @@ class Choice(tk.Canvas):
         w = self.winfo_width() if self.winfo_width() > 20 else self.W
         _round_rect(self, 1, 1, w - 1, self.H - 1, R, fill=T["BG3"],
                     outline=T["ACCENT"] if self.popup else (T["SEL"] if self.hover else T["BORDER"]))
+        from .i18n import tr
         f = tkfont.Font(font=F(0))
-        text, room = self._label, w - 44
+        text, room = tr(self._label), w - 44
         if f.measure(text) > room:
             while text and f.measure(text + "…") > room:
                 text = text[:-1]

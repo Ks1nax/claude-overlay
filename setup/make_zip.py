@@ -17,6 +17,8 @@ with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as z:
         p = os.path.join(ROOT, "app", name)
         if os.path.isfile(p) and name.endswith((".py", ".ico", ".png")):
             z.write(p, "claude_overlay/app/" + name)
+    for name in sorted(os.listdir(os.path.join(ROOT, "app", "locales"))):   # переводы (украинский, английский)
+        z.write(os.path.join(ROOT, "app", "locales", name), "claude_overlay/app/locales/" + name)
     web = os.path.join(ROOT, "app", "web")      # окно программы: страница, стили, шрифты значков, формулы
     for dirpath, _dirs, files in os.walk(web):
         for name in sorted(files):

@@ -169,6 +169,9 @@ class Bridge:
     def open_settings(self, tab=None):
         self._post(self._app.open_settings, tab)
 
+    def login(self):
+        self._post(self._app.login)
+
     def open_wizard(self):
         self._post(self._app.open_wizard)
 

@@ -55,6 +55,7 @@ DEFAULTS = {
     "whisper_model": "small",         # tiny / base / small / medium / large-v3-turbo / large-v3
     "whisper_device": "auto",         # "auto" — видеокарта NVIDIA, если прошла проверку; "cpu" — процессор
     "language": "ru",                 # язык команд: ru / uk / en / auto
+    "ui_language": "auto",            # язык программы: auto (как в Windows) / ru / uk / en
     "mic_hint": "",                   # подсказки распознаванию команд: термины через запятую
     "wake_words": ["клод", "клодик", "кладик", "клодя", "клоди", "клоуд", "клауд", "клот", "глод",
                    "claude", "cloud", "clod"],
@@ -115,6 +116,10 @@ DEFAULTS = {
     # --- невидимость и система ---
     "protect": True,                  # не показывать окна на демонстрации экрана и скриншотах
     "tray": False,                    # значок в трее (его видно на демонстрации — поэтому выключен)
+
+    # --- премиум ---
+    "license_server": "http://127.0.0.1:8787",   # сервер ключей (пока — на этом компьютере, server/start_local.bat)
+    "license_bot": "",                # ссылка на Телеграм-бота, где покупают ключ (https://t.me/…)
 }
 
 LANG_NAMES = {"auto": "определять самому", "ru": "русский", "uk": "украинский", "en": "английский"}
@@ -233,6 +238,7 @@ CHOICES = {
     "backend": ("subscription", "api", "provider"), "provider_vision": ("auto", "yes", "no"), "theme": ("dark", "midnight", "black", "warm", "light", "paper"), "monitor": ("mouse", "primary", "all"),
     "cli_image_mode": ("inline", "file"), "whisper_device": ("auto", "cpu", "cuda"),
     "listen_style": ("short", "detailed"), "language": ("auto", "ru", "uk", "en"),
+    "ui_language": ("auto", "ru", "uk", "en"),
     "listen_language": ("auto", "ru", "uk", "en"), "math_fontset": ("cm", "stix", "dejavusans", "dejavuserif"),
     "cli_effort": ("", "low", "medium", "high", "xhigh", "max"),
     "listen_effort": ("", "low", "medium", "high", "xhigh", "max"),

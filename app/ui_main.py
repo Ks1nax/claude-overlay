@@ -17,7 +17,7 @@ import tkinter as tk
 
 from . import winsys
 from .audio import Listener, SystemAudio, prepare_audio, level_fraction, save_wav
-from .claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude
+from .claude import ClaudeSession, cli_ask, api_ask, explain_error, find_claude, is_login_error
 from .config import S, WORKDIR, HERE, LAST_F7_WAV, SETUP_STATE_PATH, load_api_key
 from .hotkeys import HotkeyManager, display as key_display, ACTIONS as HK_ACTIONS, current_binds
 from .materials import Materials, extract_material, material_terms
@@ -206,8 +206,23 @@ class App:
         if S.tray:
             self._start_tray()
         S.on_change(lambda changed: self.ui_q.put(("settings_changed", changed)))
+        threading.Thread(target=self._check_license, daemon=True).start()
         r.after(30, self._poll)
         r.after(1500, self._refresh_shield)
+
+    def _check_license(self):
+        """Премиум-ключ (если введён) — проверка на сервере при запуске, в фоне."""
+        from . import license as lic
+        if not lic.load().get("key"):
+            return
+        ok, msg = lic.check()
+        print("[премиум]", ("включён — " if ok else "не действует — ") + msg)
+        self.ui_q.put(("call", self.on_license))
+
+    def on_license(self):
+        """Состояние ключа поменялось (проверка при запуске, ввод в настройках)."""
+        from . import license as lic
+        self.premium = lic.is_premium()
 
     def web_ready(self):
         """Страница окна загрузилась (или перезагрузилась): всё состояние — заново."""
@@ -226,7 +241,9 @@ class App:
         w.mark_ready()
 
     def _init_payload(self):
-        return {"brand": BRAND, "theme": self._theme_payload(), "fs": self._fs()["fs"], "hotkeys": self._hotkey_labels(),
+        from . import i18n
+        return {"brand": BRAND, "i18n": {"lang": i18n.lang(), "dict": i18n.catalog(i18n.lang())},
+                "theme": self._theme_payload(), "fs": self._fs()["fs"], "hotkeys": self._hotkey_labels(),
                 "mode": self._mode_payload(), "protect": bool(S.protect), "math": bool(S.math_render),
                 "alpha": float(S.alpha), "ghost": bool(S.ghost), "ghost_fade": float(S.ghost_fade), "glass": False, "text_input": bool(S.text_input),
                 "compact": self.compact and not self.expanded_for_answer,
@@ -533,7 +550,20 @@ class App:
         if now - getattr(self, "_slow_tick", 0) > 0.25:
             self._slow_tick = now
             self.web.unminimize()
+            self._check_hover()
         self.root.after(30, self._poll)
+
+    def _check_hover(self):
+        """Над окном ли мышка (для призрачного режима). Спрашиваем Windows: событиям страницы о том, что мышка ушла,
+        верить нельзя — движок окна их не присылает."""
+        rc = self.web.rect()
+        if not rc:
+            return
+        x, y = cursor_xy()
+        inside = rc[0] <= x < rc[2] and rc[1] <= y < rc[3]
+        if inside != getattr(self, "_hover", None):
+            self._hover = inside
+            self.web.send("hover", {"on": inside}, key="hover")
 
     def _handle(self, msg):
         kind = msg[0]
@@ -633,11 +663,11 @@ class App:
             if now < self.forced_until or now < self.followup_until:
                 body = text
             else:
-                self.heard("Не мне: " + text, "notme")
+                self.heard(f"Не мне: {text}", "notme")
                 print(f"[микрофон] фраза без «Клод» ({len(text.split())} слов) — не мне")  # чужую речь не пишем
                 return
         print(f"[микрофон] команда: {text}")
-        self.heard("Услышал: " + text)
+        self.heard(f"Услышал: {text}")
         self.forced_until = 0.0
         self.followup_until = 0.0
         self.command(body.strip(" ,.:;!?-—…"))
@@ -658,30 +688,35 @@ class App:
             self.clear_materials()
             return
 
-        if words[0] in ("стоп", "хватит", "отмена", "отбой", "замолчи", "остановись", "стой"):
+        if words[0] in ("стоп", "хватит", "отмена", "отбой", "замолчи", "остановись", "стой",
+                        "досить", "зупинись", "скасуй", "stop", "cancel"):
             self.cancel(note="Остановлено.")
             return
 
-        if low in ("скрой", "скройся", "спрячь", "спрячься", "скрой окно", "убери окно", "свернись"):
+        if low in ("скрой", "скройся", "спрячь", "спрячься", "скрой окно", "убери окно", "свернись",
+                   "сховай", "сховайся", "сховай вікно", "hide", "hide window"):
             self.hide()
             return
-        if low in ("покажи", "покажись", "появись", "покажи окно", "вернись", "покажи ответ"):
+        if low in ("покажи", "покажись", "появись", "покажи окно", "вернись", "покажи ответ",
+                   "покажи вікно", "покажи відповідь", "show", "show window"):
             self.show()
             return
 
-        if len(words) <= 3 and any(w in words for w in ("вниз", "ниже", "листай")):
+        if len(words) <= 3 and any(w in words for w in ("вниз", "ниже", "листай", "нижче", "гортай", "down")):
             self.web.send("scroll", {"dir": "down"})
             return
-        if len(words) <= 3 and any(w in words for w in ("вверх", "выше", "наверх")):
+        if len(words) <= 3 and any(w in words for w in ("вверх", "выше", "наверх", "вгору", "вище", "up")):
             self.web.send("scroll", {"dir": "up"})
             return
 
-        if words[0] in ("скопируй", "копируй", "скопировать") and len(words) <= 4:
-            self.copy(code_only=any(w.startswith("код") for w in words))
+        if words[0] in ("скопируй", "копируй", "скопировать", "скопіюй", "копіюй", "copy") and len(words) <= 4:
+            self.copy(code_only=any(w.startswith(("код", "code")) for w in words))
             return
 
         for phrase in ("новая задача", "новый вопрос", "новый диалог", "начни сначала", "начнём сначала",
-                       "начнем сначала", "сбрось", "сброс", "забудь всё", "забудь все", "забудь"):
+                       "начнем сначала", "сбрось", "сброс", "забудь всё", "забудь все", "забудь",
+                       "нова задача", "нове питання", "новий діалог", "почни спочатку", "забудь усе",
+                       "new task", "new question", "new chat", "start over"):
             if low.startswith(phrase):
                 self.reset()
                 rest = body[len(phrase):].strip(" ,.:;!?-—…")
@@ -689,7 +724,8 @@ class App:
                     self.ask(rest)
                 return
 
-        for phrase in ("без экрана", "без скриншота", "без скрина"):
+        for phrase in ("без экрана", "без скриншота", "без скрина", "без екрана", "без скріншота",
+                       "no screen", "without screen", "without screenshot"):
             if low.startswith(phrase):
                 rest = body[len(phrase):].strip(" ,.:;!?-—…")
                 if rest:
@@ -851,6 +887,8 @@ class App:
         self.proc = None
         self.rid += 1  # поздние куски старого ответа игнорируются
         answer = self.cur_answer.strip()
+        if error and answer and (answer in str(error) or str(error).strip() in answer):
+            answer = self.cur_answer = ""   # Claude Code прислал текст ошибки как ответ — не показываем его дважды
         print(f"[ответ] {len(answer)} знаков за {time.time() - getattr(self, 'ask_t0', time.time()):.1f} с"
               + (f", ошибка: {str(error)[:200]}" if error else "") + (f", {note}" if note else ""))
         if answer:
@@ -867,14 +905,19 @@ class App:
             elif self.history and self.history[-1]["role"] == "user":
                 self.history.pop()
         hint = ""
+        login = False
         if error:
             hint = (providers.explain(str(error)) if self.provider else "") or explain_error(error)
+            login = bool(self.cli and is_login_error(str(error)))
             print("[claude] ошибка:", error)
-            self.error_hint = "Ошибка — что делать, написано в окне"
+            self.error_hint = "Нужно войти в Claude заново" if login else "Ошибка — что делать, написано в окне"
+            if login and self.listen_session:   # после нового входа постоянный Claude Code запустится заново
+                self.listen_session.stop()
+                self.listen_session = None
         self.dirty = False
         self.web.send("finish", {"id": self.ans_no, "md": self.cur_answer, "error": str(error) if error else "",
                                  "hint": hint or "", "note": note or "", "quick": bool(answer and not error),
-                                 "fix": bool(error)})
+                                 "fix": bool(error) and not login, "login": login})
         # после ответа на вопрос с компьютера «дополнить без Клод» не включаем: микрофон может слышать колонки
         if not error and not note and S.followup_seconds and not was_listen:
             self.followup_until = time.time() + S.followup_seconds
@@ -1243,11 +1286,22 @@ class App:
         self._expand_for_answer()
         self.web.focus()
 
+    def login(self):
+        """«Войти в Claude»: окно Claude Code для /login (после входа — просто спросить ещё раз)."""
+        from .setup_tools import open_login_console
+        cli = self.cli or find_claude()
+        if not cli:
+            self._write([("Не найден Claude Code — открой мастер: ⚙ → «Проверить и починить».\n", ("err",))])
+            return
+        open_login_console(cli)
+        self.error_hint = ""
+        self.toast("Открыл окно входа: введи /login и войди в браузере", "login")
+
     def submit_text(self, text):
         text = (text or "").strip()
         if not text:
             return
-        self.heard("Написал: " + text)
+        self.heard(f"Написал: {text}")
         print(f"[текст] вопрос ({len(text.split())} слов)")
         self.forced_until = self.followup_until = 0.0
         self.next_source = "text"

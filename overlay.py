@@ -44,6 +44,8 @@ def main():
     from app import winsys
     from app.config import LOG_PATH
     winsys.setup_log(LOG_PATH)  # без консоли (pythonw) всё, что раньше было в чёрном окне, — в workspace/overlay.log
+    from app import i18n
+    i18n.install_tk()           # окна Tk (настройки, мастер, сообщения) — на языке программы
 
     if "--setup-gpu" in sys.argv:
         from app.stt import setup_gpu

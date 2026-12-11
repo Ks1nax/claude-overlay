@@ -55,6 +55,7 @@ Source: "..\app\*.py"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\icon.ico"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\icon.png"; DestDir: "{app}\app"; Flags: ignoreversion
 Source: "..\app\web\*"; DestDir: "{app}\app\web"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\app\locales\*.json"; DestDir: "{app}\app\locales"; Flags: ignoreversion
 Source: "install.ps1"; DestDir: "{app}\setup"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\КАК ЗАПУСТИТЬ.txt"; DestDir: "{app}"; Flags: ignoreversion

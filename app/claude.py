@@ -79,10 +79,23 @@ def claude_version(cli, timeout=30):
         return f"ошибка: {e}"
 
 
+LOGIN_HINT = ("Вход в Claude устарел — так бывает раз в несколько недель. Нажми «Войти в Claude» ниже: откроется "
+              "окно, введи там /login, войди в браузере своим аккаунтом claude.ai и задай вопрос ещё раз.")
+
+
+def is_login_error(text):
+    """Claude Code не вошёл в аккаунт или вход устарел (лечится повторным /login)."""
+    low = (text or "").lower()
+    return any(w in low for w in ("oauth", "failed to authenticate", "not logged in", "/login", "session expired",
+                                  "could not be refreshed", "invalid api key", "401"))
+
+
 def explain_error(text):
     """Ошибка Claude Code/API → понятное объяснение и что делать."""
     t = (text or "").strip()
     low = t.lower()
+    if is_login_error(t) and "user not found" not in low:
+        return LOGIN_HINT
     if "user not found" in low:
         return ("Claude Code ходит не в твою подписку, а на чужой сервер (в настройках прописан чужой адрес или ключ). "
                 "Открой мастер (⚙ → «Невидимость и система» → «Проверить и починить»), шаг «Конфликты настроек».")

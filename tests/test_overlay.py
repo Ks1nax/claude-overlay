@@ -306,7 +306,8 @@ def test_claude_env_and_errors():
               "CLAUDE_CODE_GIT_BASH_PATH"):
         os.environ.pop(k, None)
     assert "чужой сервер" in explain_error('API Error: 401 {"message":"User not found."}')
-    assert "не вошёл" in explain_error("Not logged in · Please run /login")
+    assert "/login" in explain_error("Not logged in · Please run /login")
+    assert "/login" in explain_error("Failed to authenticate: OAuth session expired and could not be refreshed")
     assert "лимит" in explain_error("Claude AI usage limit reached|1793970000")
     assert "интернет" in explain_error("getaddrinfo ENOTFOUND api.anthropic.com")
     assert explain_error("что-то непонятное") == ""
@@ -484,6 +485,196 @@ def test_models_catalog():
         raise AssertionError("работающую модель удалять нельзя")
     except RuntimeError:
         pass
+
+
+@test
+def test_license_server_and_bot():
+    """Ключи: бот выдаёт (заглушка и звёзды), сервер проверяет и привязывает компьютеры, программа принимает."""
+    if not os.path.isdir(os.path.join(ROOT, "server")):
+        return "пропущен (папка server есть только у владельца)"
+    import re
+    import sqlite3
+    sys.path.insert(0, os.path.join(ROOT, "server"))
+    import license_server as ls
+    import bot as tgbot
+    from app import license as lic
+
+    db = os.path.join(TMP, "licenses.db")
+    store = ls.Store(db, "секрет-для-тестов-1234567890")
+    admin = "admin-token-for-tests-123456"
+    srv = ls.make_server("127.0.0.1", 0, store, admin)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        sent = []
+
+        class FakeBot(tgbot.Bot):
+            def tg(self, method, **params):
+                sent.append((method, params))
+                return {"message_id": 1}
+
+            def upload(self, method, fields, file_field, path):
+                assert os.path.isfile(path), path
+                sent.append((method, dict(fields, **{file_field: path})))
+                return {"message_id": 2, "photo": [{"file_id": "banner-1"}]}
+
+        b = FakeBot("t", url, admin, mode="stub")
+        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
+        assert sent[-1][0] == "sendPhoto" and "inline_keyboard" in sent[-1][1]["reply_markup"]
+        b.handle({"update_id": 1, "message": {"chat": {"id": 7}, "from": {"id": 42}, "text": "/start"}})
+        assert sent[-1][1]["photo"] == "banner-1", "баннер второй раз — по file_id, без загрузки"
+        # экраны меняются в том же сообщении: тарифы → карточка Pro (с баннером — подпись к картинке)
+        photo_msg = {"chat": {"id": 7}, "message_id": 2, "photo": [{}]}
+        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plans", "message": photo_msg}})
+        assert sent[-1][0] == "editMessageCaption" and "Pro" in sent[-1][1]["caption"], sent[-1]
+        b.handle({"update_id": 1, "callback_query": {"id": "p", "from": {"id": 42}, "data": "plan:pro", "message": photo_msg}})
+        codes = [b_["callback_data"] for row in sent[-1][1]["reply_markup"]["inline_keyboard"] for b_ in row]
+        assert {"pay:pro7", "pay:pro30", "pay:pro120"} <= set(codes), codes
+        b.handle({"update_id": 2, "callback_query": {"id": "c1", "from": {"id": 42}, "data": "pay:pro30",
+                                                     "message": {"chat": {"id": 7}}}})
+        text = sent[-1][1]["text"]
+        m = re.search(r"CO(?:-[A-Z0-9]{5}){4}", text)
+        assert m, text
+        key = m.group(0)
+        assert key not in open(db, "rb").read().decode("latin-1"), "в базе не должно быть самого ключа"
+        # программа: активация, проверка, премиум
+        S.update(license_server=url)
+        ok, msg = lic.activate(key.lower().replace("-", " "))           # ввели как попало — тоже принимается
+        assert ok and lic.is_premium() and "Премиум включён" in msg, msg
+        assert [m["id"] for m in lic.models()] == ["sonnet"] and "200 Sonnet" in msg, msg
+        assert lic.check()[0]
+        # подделки: ключ правильного вида, но выдуманный; мусор
+        fake = ls.new_key()
+        assert lic.activate(fake) == (False, lic.ERRORS["not_found"])
+        assert not lic.activate("CO-12345")[0]
+        assert lic.is_premium(), "неудачная попытка с чужим ключом не должна выключать свой"
+        assert ls.new_key() != ls.new_key()
+        # не больше двух компьютеров
+        assert lic._post("/api/activate", {"key": key, "device": "second-computer-01"})["ok"]
+        r = lic._post("/api/activate", {"key": key, "device": "third-computer-001"})
+        assert not r["ok"] and r["error"] == "too_many_devices"
+        # без пароля администратора ключ не выдать
+        r = lic._post("/api/admin/keys", {"plan": "pro", "days": 30})
+        assert r.get("error") == "forbidden"
+        # «Мои ключи», пробный — только один раз
+        b.handle({"update_id": 3, "callback_query": {"id": "c2", "from": {"id": 42}, "data": "mykeys",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert key[-5:] in sent[-1][1]["text"]
+        b.handle({"update_id": 4, "callback_query": {"id": "c3", "from": {"id": 42}, "data": "trial",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert "CO-" in sent[-1][1]["text"]
+        b.handle({"update_id": 5, "callback_query": {"id": "c4", "from": {"id": 42}, "data": "trial",
+                                                     "message": {"chat": {"id": 7}}}})
+        assert "уже выдавался" in sent[-1][1]["text"]
+        b.handle({"update_id": 10, "callback_query": {"id": "c10", "from": {"id": 51, "language_code": "uk"},
+                                                      "data": "pay:pro7", "message": {"chat": {"id": 10}}}})
+        assert "твій ключ" in sent[-1][1]["text"] and "Налаштування" in sent[-1][1]["text"], sent[-1][1]["text"]
+        # Lite — только DeepSeek, Pro+ — все три модели
+        for code, want in (("lite30", ["deepseek"]), ("pro_plus30", ["deepseek", "sonnet", "opus"])):
+            b.handle({"update_id": 9, "callback_query": {"id": "c9", "from": {"id": 50}, "data": "pay:" + code,
+                                                         "message": {"chat": {"id": 9}}}})
+            k2 = re.search(r"CO(?:-[A-Z0-9]{5}){4}", sent[-1][1]["text"]).group(0)
+            r2 = lic._post("/api/activate", {"key": k2, "device": "plan-check-dev1"})
+            assert r2["ok"] and [m["id"] for m in r2["models"]] == want, r2
+        # звёзды Telegram: счёт → подтверждение → оплачено → ключ
+        b.mode = "stars"
+        b.handle({"update_id": 6, "callback_query": {"id": "c5", "from": {"id": 43}, "data": "pay:pro30",
+                                                     "message": {"chat": {"id": 8}}}})
+        meth, inv = sent[-1]
+        assert meth == "sendInvoice" and inv["currency"] == "XTR" and inv["provider_token"] == ""
+        b.handle({"update_id": 7, "pre_checkout_query": {"id": "q1", "invoice_payload": inv["payload"]}})
+        assert sent[-1] == ("answerPreCheckoutQuery", {"pre_checkout_query_id": "q1", "ok": True})
+        b.handle({"update_id": 8, "message": {"chat": {"id": 8}, "from": {"id": 43}, "successful_payment": {
+            "invoice_payload": inv["payload"], "telegram_payment_charge_id": "ch_1", "currency": "XTR",
+            "total_amount": 150}}})
+        assert "CO-" in sent[-1][1]["text"]
+        note = sqlite3.connect(db).execute("SELECT note FROM keys WHERE tg_user='43'").fetchone()[0]
+        assert note == "stars:ch_1"
+        # отозванный ключ перестаёт работать и в программе
+        assert lic._post("/api/admin/revoke", {"key": key}).get("error") == "forbidden"
+        assert store.revoke(key)
+        ok, msg = lic.check()
+        assert not ok and not lic.is_premium() and msg == lic.ERRORS["revoked"]
+        return f"ключ вида {key[:8]}…, подделки отклонены, лимит компьютеров работает"
+    finally:
+        srv.shutdown()
+        S.reset("license_server")
+        lic.forget()
+
+
+@test
+def test_premium_stub():
+    """Пока бота нет, у пользователей вкладка «Премиум» — заглушка «Скоро»."""
+    from app import license as lic
+    real = lic.dev_mode
+    lic.dev_mode = lambda: False
+    try:
+        lic.forget()
+        assert not lic.available()
+        S.update(license_bot="https://t.me/test_bot")
+        assert lic.available()
+    finally:
+        S.reset("license_bot")
+        lic.dev_mode = real
+
+
+@test
+def test_pricing_not_negative():
+    """Ни один платный тариф не уходит в минус, даже если выбрать весь лимит самой дорогой моделью."""
+    if not os.path.isdir(os.path.join(ROOT, "server")):
+        return "пропущен (папка server есть только у владельца)"
+    sys.path.insert(0, os.path.join(ROOT, "server"))
+    import pricing
+    from plans import OFFERS, period_credits
+    for code, o in OFFERS.items():
+        worst, typical = pricing.offer_costs(code)
+        assert o["stars"] * pricing.STAR_NET_USD >= worst, (code, worst)
+        assert o["usdt"] >= worst, (code, worst)
+        assert typical < worst
+    assert period_credits("pro", 7) == 47 and period_credits("pro", 120) == 200
+    assert "Pro+" in pricing.main()
+
+
+@test
+def test_i18n():
+    """Переводы: все показываемые тексты есть на украинском и английском, «{}» на месте; перевод на выходе работает."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import i18n_extract
+    from app import i18n
+    strings = i18n_extract.collect()
+    for code in ("uk", "en"):
+        cat = i18n.catalog(code)
+        missing = [x for x in strings if not cat.get(x)]
+        assert not missing, (code, missing[:5])
+        bad = [k for k, v in cat.items() if k.count("{}") != v.count("{}")]
+        assert not bad, (code, bad[:5])
+    try:
+        i18n.load("en")
+        assert i18n.tr("Невидим") == "Invisible"
+        assert i18n.tr("Жду «Клод, …» или F7") == "Waiting for “Claude, …” or F7"        # шаблон с подстановкой
+        assert i18n.tr("560 пикс.") == "560 px"
+        assert i18n.tr("голосом · 14:02 · со скриншотом") == "by voice · 14:02 · with a screenshot"
+        assert i18n.tr("Какой-то текст пользователя") == "Какой-то текст пользователя"   # чего нет — как есть
+        i18n.load("uk")
+        assert i18n.tr("Настройки") == "Налаштування" and i18n.tr("Премиум") == "Преміум"
+        if UI:
+            import tkinter as tk
+            i18n.install_tk()
+            r = tk.Tk()
+            r.withdraw()
+            lbl = tk.Label(r, text="Закрыть")
+            assert lbl.cget("text") == "Закрити"
+            lbl.config(text="Сохранить")
+            assert lbl.cget("text") == "Зберегти"
+            r.destroy()
+    finally:
+        i18n.load("ru")
+    from app.prompts import default_system_prompt
+    S.update(ui_language="en")
+    try:
+        assert "in English" in default_system_prompt()
+    finally:
+        S.reset("ui_language")
 
 
 # ---------------------------------------------------------------- окна (--ui)
@@ -844,6 +1035,16 @@ def test_ui_main_window():
         pv.save_key("custom", "")
         fake.srv.shutdown()
         pump(app, 0.3)
+        # вход в Claude устарел: текст ошибки не дублируется ответом, есть кнопка «Войти в Claude»
+        err = "Failed to authenticate: OAuth session expired and could not be refreshed"
+        app.ask("проверка входа", screen=False)
+        app.busy, app.cur_answer = True, ""
+        rid = app.rid
+        app.ui_q.put(("delta", rid, err))
+        app.ui_q.put(("error", rid, err))
+        pump(app, 0.5)
+        f = web.last("finish")
+        assert f["login"] and not f["fix"] and f["md"] == "" and "/login" in f["hint"], f
         # настройки на ходу
         S.update(font_size=13, ghost=True)
         S.update(hotkey_listen="<f6>")
@@ -861,6 +1062,7 @@ def test_ui_settings_and_dialogs():
     if not UI:
         return "пропущен (нужен --ui)"
     from app.ui_settings import SettingsWindow, TABS
+    from app import license as lic
     from app import ui_dialogs
     app = make_app()
     try:
@@ -877,6 +1079,26 @@ def test_ui_settings_and_dialogs():
         assert S.hotkey_talk == "<ctrl>+<f6>"
         S.reset("hotkey_talk")
         win.close()
+        real, lic.dev_mode = lic.dev_mode, lambda: False     # как у пользователей: «Премиум» — заглушка «Скоро»
+        try:
+            lic.forget()
+            win = SettingsWindow(app)
+            win.show("premium")
+            pump(app, 0.3)
+            texts = []
+
+            def walk(w):
+                for ch in w.winfo_children():
+                    try:
+                        texts.append(str(ch.cget("text")))
+                    except Exception:
+                        pass
+                    walk(ch)
+            walk(win.pages["premium"])
+            assert "Скоро" in texts and not any("Сервер ключей" in t or "CO-" in t for t in texts), texts
+            win.close()
+        finally:
+            lic.dev_mode = real
         ui_dialogs.show_help(app)
         pump(app, 0.3)
         assert app.help_win is not None
@@ -898,10 +1120,11 @@ def test_web_window():
         return "пропущен (нет pywebview)"
     from app import ui_main
     _patch_devices()
-    S.update(alpha=0.0, pos_x=60, pos_y=60, width=520, height=700)     # окно прозрачное — на экране его не видно
+    S.update(alpha=0.0, pos_x=60, pos_y=60, width=520, height=700, ui_language="en")  # окно прозрачное
     app = ui_main.App()
     app._quit = lambda: app.web.destroy()
     res = {}
+    real_cursor = ui_main.cursor_xy
 
     def js(code):
         return app.web.win.evaluate_js(code)
@@ -925,6 +1148,9 @@ def test_web_window():
             res["ready"] = wait(lambda: app.web.ready and app.ready, 25)
             h = app.web.hwnd
             res["tool"] = winsys.is_tool_window(h)
+            wait(lambda: "Waiting" in js("document.getElementById('statusTxt').textContent"), 5)
+            res["en_status"] = js("document.getElementById('statusTxt').textContent")
+            res["en_tip"] = js("document.getElementById('bHist').dataset.tip")
             res["affinity"] = winsys.get_affinity(h)
             # ответ с формулой, кодом и таблицей
             fake_cli_ask.parts = ["Формула: $T = 2\\pi\\sqrt{\\frac{l}{g}}$ и отдельно:\n\n$$\\frac52 + \\sqrt2$$\n\n",
@@ -958,6 +1184,16 @@ def test_web_window():
             # F7: «Скажи:» — отдельным блоком
             app.ui_q.put(("call", lambda: app.ask("чем процесс отличается от потока", screen=False, listen=True)))
             res["say"] = wait(lambda: n(".card .say") >= 1)
+            # призрачный режим: мышка ушла с окна — бледнеет, вернулась — нет (мышка подставная)
+            ui_main.cursor_xy = lambda: (-5000, -5000)
+            app.ui_q.put(("call", lambda: S.update(ghost=True)))
+            res["ghost_away"] = wait(lambda: js("document.documentElement.classList.contains('ghost') && "
+                                                "!document.documentElement.classList.contains('hover')"))
+            L, T_, R, B = app.web.rect()
+            ui_main.cursor_xy = lambda: ((L + R) // 2, (T_ + B) // 2)
+            res["ghost_over"] = wait(lambda: js("document.documentElement.classList.contains('hover')"))
+            app.ui_q.put(("call", lambda: S.reset("ghost")))
+            ui_main.cursor_xy = real_cursor
             # компактный режим — окно становится полоской
             app.ui_q.put(("call", lambda: S.update(compact=True)))
             wait(lambda: js("document.documentElement.classList.contains('island')"))
@@ -976,8 +1212,10 @@ def test_web_window():
 
     threading.Thread(target=flow, daemon=True).start()
     app.run()
-    for k in ("alpha", "pos_x", "pos_y", "width", "height", "compact"):
+    for k in ("alpha", "pos_x", "pos_y", "width", "height", "compact", "ui_language"):
         S.reset(k)
+    from app import i18n
+    i18n.load("ru")
     fake_cli_ask.parts = None
     assert "exc" not in res, res.get("exc")
     assert res["ready"], "окно не загрузилось"
@@ -989,6 +1227,8 @@ def test_web_window():
     assert res["kept"] == 0 and res["down"], f"пролистанное окно не должно уезжать: {res}"
     assert res["say"], "«Скажи:» должно быть отдельным блоком"
     assert res["island_h"] < 70 and res["full_h"] > 400, res
+    assert res["ghost_away"] and res["ghost_over"], "призрачный режим: окно должно знать, над ним ли мышка"
+    assert res["en_status"].startswith("Waiting for") and res["en_tip"] == "History of questions and answers", res
     return f"формул {res['katex']}, окно-полоска {res['island_h']} пикс."
 
 
